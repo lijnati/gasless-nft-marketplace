@@ -2,11 +2,11 @@ const { ethers } = require("hardhat");
 
 async function main() {
     const hash = ethers.keccak256(
-        ethers.toUtf8Bytes("Listing(address seller,address nftContract,uint256 tokenId,uint256 price,uint256 deadline)")
+        ethers.toUtf8Bytes("Listing(address seller,address nftContract,uint256 tokenId,uint256 price,uint256 deadline,uint256 nonce)")
     );
     console.log("Calculated Hash:", hash);
 
-    const expected = "0x5d23340f1a41f6a1d82c0022067d30ca789c656d010c7937402dc45c47941ca9";
+    const expected = "0x6e71edae12b1b97f4d1f60370fef10105faef99e7c7a98eb333066d5402a5c48";
     console.log("Expected Hash:  ", expected);
     console.log("Match:", hash === expected);
 }

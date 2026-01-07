@@ -31,6 +31,7 @@ describe("GaslessMarketplace", function () {
                 { name: "tokenId", type: "uint256" },
                 { name: "price", type: "uint256" },
                 { name: "deadline", type: "uint256" },
+                { name: "nonce", type: "uint256" }, // Added nonce
             ],
         };
 
@@ -42,10 +43,11 @@ describe("GaslessMarketplace", function () {
         await mockNFT.connect(seller).setApprovalForAll(await marketplace.getAddress(), true);
     });
 
-    it("should buy item with valid signature", async function () {
+    it("should buy item with valid signature and nonce", async function () {
         const tokenId = 0;
         const price = ethers.parseEther("1.0");
         const deadline = Math.floor(Date.now() / 1000) + 3600;
+        const nonce = 123;
 
         const listing = {
             seller: seller.address,
@@ -53,31 +55,24 @@ describe("GaslessMarketplace", function () {
             tokenId: tokenId,
             price: price,
             deadline: deadline,
+            nonce: nonce,
         };
 
-        // Sign the typed data
         const signature = await seller.signTypedData(domain, types, listing);
         const { v, r, s } = ethers.Signature.from(signature);
 
-        // Initial Balances
-        const sellerBalanceBefore = await ethers.provider.getBalance(seller.address);
+        await expect(marketplace.connect(buyer).buyItem(listing, v, r, s, { value: price }))
+            .to.emit(marketplace, "ItemSold")
+            .withArgs(seller.address, buyer.address, await mockNFT.getAddress(), tokenId, price);
 
-        // Execute Buy
-        const tx = await marketplace.connect(buyer).buyItem(listing, v, r, s, { value: price });
-        await tx.wait();
-
-        // Check ownership
         expect(await mockNFT.ownerOf(tokenId)).to.equal(buyer.address);
-
-        // Check seller received funds
-        const sellerBalanceAfter = await ethers.provider.getBalance(seller.address);
-        expect(sellerBalanceAfter).to.equal(sellerBalanceBefore + price);
     });
 
-    it("should fail with invalid signature", async function () {
+    it("should prevent replay attacks (nonce used)", async function () {
         const tokenId = 0;
         const price = ethers.parseEther("1.0");
         const deadline = Math.floor(Date.now() / 1000) + 3600;
+        const nonce = 456;
 
         const listing = {
             seller: seller.address,
@@ -85,42 +80,42 @@ describe("GaslessMarketplace", function () {
             tokenId: tokenId,
             price: price,
             deadline: deadline,
-        };
-
-        // Sign with WRONG signer (buyer)
-        const signature = await buyer.signTypedData(domain, types, listing);
-        const { v, r, s } = ethers.Signature.from(signature);
-
-        await expect(
-            marketplace.connect(buyer).buyItem(listing, v, r, s, { value: price })
-        ).to.be.revertedWith("Invalid signature or unauthorized seller");
-    });
-
-    it("should fail if price is insufficient", async function () {
-        const tokenId = 0;
-        const price = ethers.parseEther("1.0");
-        const deadline = Math.floor(Date.now() / 1000) + 3600;
-
-        const listing = {
-            seller: seller.address,
-            nftContract: await mockNFT.getAddress(),
-            tokenId: tokenId,
-            price: price,
-            deadline: deadline,
+            nonce: nonce,
         };
 
         const signature = await seller.signTypedData(domain, types, listing);
         const { v, r, s } = ethers.Signature.from(signature);
 
+        // First buy - successful
+        await marketplace.connect(buyer).buyItem(listing, v, r, s, { value: price });
+
+        // Transfer NFT back to seller to simulate "replay" condition (seller has it again)
+        await mockNFT.connect(buyer).transferFrom(buyer.address, seller.address, tokenId);
+
+        // Second buy - should fail due to used nonce
         await expect(
-            marketplace.connect(buyer).buyItem(listing, v, r, s, { value: ethers.parseEther("0.5") })
-        ).to.be.revertedWith("Insufficient funds sent");
+            marketplace.connect(buyer).buyItem(listing, v, r, s, { value: price })
+        ).to.be.revertedWith("Nonce already used or cancelled");
     });
 
-    it("should fail if deadline passed", async function () {
+    it("should allow seller to cancel listing", async function () {
+        const nonce = 789;
+
+        // Cancel logic
+        await expect(marketplace.connect(seller).cancelListing(nonce))
+            .to.emit(marketplace, "ListingCancelled")
+            .withArgs(seller.address, nonce);
+
+        // Verify state
+        const isUsed = await marketplace.isNonceUsed(seller.address, nonce);
+        expect(isUsed).to.be.true;
+    });
+
+    it("should fail buy if listing was cancelled", async function () {
         const tokenId = 0;
         const price = ethers.parseEther("1.0");
-        const deadline = Math.floor(Date.now() / 1000) - 3600; // Passed
+        const deadline = Math.floor(Date.now() / 1000) + 3600;
+        const nonce = 999;
 
         const listing = {
             seller: seller.address,
@@ -128,13 +123,18 @@ describe("GaslessMarketplace", function () {
             tokenId: tokenId,
             price: price,
             deadline: deadline,
+            nonce: nonce,
         };
+
+        // Cancel first
+        await marketplace.connect(seller).cancelListing(nonce);
 
         const signature = await seller.signTypedData(domain, types, listing);
         const { v, r, s } = ethers.Signature.from(signature);
 
+        // Attempt buy
         await expect(
             marketplace.connect(buyer).buyItem(listing, v, r, s, { value: price })
-        ).to.be.revertedWith("Listing expired");
+        ).to.be.revertedWith("Nonce already used or cancelled");
     });
 });

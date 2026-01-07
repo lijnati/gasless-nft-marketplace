@@ -14,11 +14,14 @@ contract GaslessMarketplace is EIP712 {
         uint256 tokenId;
         uint256 price;
         uint256 deadline;
+        uint256 nonce;
     }
 
-    // keccak256("Listing(address seller,address nftContract,uint256 tokenId,uint256 price,uint256 deadline)")
+    // keccak256("Listing(address seller,address nftContract,uint256 tokenId,uint256 price,uint256 deadline,uint256 nonce)")
     bytes32 private constant LISTING_TYPEHASH =
-        0x3e7ea13bf55fc00182609b85c2a61fc30ef068f41bbf36df862eeff3a290e2d8;
+        0xd6a61de103aa4542a536891cb4b4ca305a7a1848539b78e0d73cde4d01e86083;
+
+    mapping(address => mapping(uint256 => bool)) public isNonceUsed;
 
     event ItemSold(
         address indexed seller,
@@ -27,6 +30,7 @@ contract GaslessMarketplace is EIP712 {
         uint256 tokenId,
         uint256 price
     );
+    event ListingCancelled(address indexed seller, uint256 nonce);
 
     constructor() EIP712("GaslessMarketplace", "1") {}
 
@@ -39,6 +43,10 @@ contract GaslessMarketplace is EIP712 {
         // Function executed by the buyer, who pays the gas
         require(block.timestamp <= listing.deadline, "Listing expired");
         require(msg.value >= listing.price, "Insufficient funds sent");
+        require(
+            !isNonceUsed[listing.seller][listing.nonce],
+            "Nonce already used or cancelled"
+        );
 
         // Verify signature
         bytes32 digest = _hashTypedDataV4(
@@ -49,7 +57,8 @@ contract GaslessMarketplace is EIP712 {
                     listing.nftContract,
                     listing.tokenId,
                     listing.price,
-                    listing.deadline
+                    listing.deadline,
+                    listing.nonce
                 )
             )
         );
@@ -60,6 +69,9 @@ contract GaslessMarketplace is EIP712 {
             "Invalid signature or unauthorized seller"
         );
         require(signer != address(0), "Invalid signer");
+
+        // Mark nonce as used to prevent replay
+        isNonceUsed[listing.seller][listing.nonce] = true;
 
         // Execute trade
         // 1. Transfer value to seller
@@ -90,5 +102,14 @@ contract GaslessMarketplace is EIP712 {
             }("");
             require(refunded, "Failed to refund excess Ether");
         }
+    }
+
+    function cancelListing(uint256 nonce) external {
+        require(
+            !isNonceUsed[msg.sender][nonce],
+            "Nonce already used or cancelled"
+        );
+        isNonceUsed[msg.sender][nonce] = true;
+        emit ListingCancelled(msg.sender, nonce);
     }
 }
